@@ -18,6 +18,14 @@ TPM2_ReadClock plus the dictionary-attack lockout properties. Fields: `time_ms`/
 - `lockout reset [--lockout-auth-file F]` — DictionaryAttackLockReset; counter back to 0.
 - `lockout set [--max-tries N] [--interval S] [--recovery S] [-f|--force] [--lockout-auth-file F]` — DictionaryAttackParameters; omitted values keep the current setting; at least one is required (exit 2), `--max-tries 0` is exit 2; confirmation like other state changes (exit 7 without `--force` and no TTY). `--recovery 0` = until power cycle, `4294967295` = until TPM Clear.
 
+## jwt
+- `jwt sign --key HANDLE --cert FILE [-p, --payload FILE|-] [--expires-in S] [--auth-file F] [-o FILE|-]` — compact JWS, RS256 (rsa2048) or ES256 (ecc-p256, raw r‖s). Header `{alg,typ:"JWT",kid,"x5t#S256"}`; `kid` = lowercase hex SHA-256 of the certificate DER, `x5t#S256` the same in base64url. Exit 2 if the payload is not a JSON object, the key type is unsupported, or the certificate's public key differs from the key's, or `--expires-in` is given and `exp` already exists. Adds `iat` if absent.
+- `jwt verify --cert FILE [-i FILE|-]` — checks structure, algorithm vs. certificate key, `kid`, signature (TPM TPM2_LoadExternal + VerifySignature, public key only), `exp`, `nbf`. Prints `valid`, `alg`, `kid`, `payload` (`--json` available); any failure exits 4. The certificate chain is not validated.
+
+## serve
+`r2tpm serve --key HANDLE --cert FILE --token-file FILE [--listen ADDR=127.0.0.1:8443] [--expires-in S=300] [--max-body N=65536] [--auth-file F]`
+Single-threaded std-only HTTP/1.1 server. `GET /healthz`, `GET /certificate` are open; `POST /attest` (body: JSON object → `{"token"}`), `POST /verify` (body: token), `GET /clock` need `Authorization: Bearer <token-file content>` (≥16 chars, constant-time compare). Also serves a server-side rendered dark web page at `/` (login with the same token → HttpOnly SameSite=Strict in-memory session cookie, 30 min; forms for sign/verify; Origin/Referer must match Host; strict CSP; no JS). `--no-ui` disables it. The cookie never authorises API endpoints. No endpoint changes TPM state. No TLS: loopback or a TLS proxy. Fails at start if key and certificate do not match.
+
 ## random
 `r2tpm random [-n, --bytes N=32] [-o, --output FILE]`
 Hex to stdout by default; `-o FILE|-` writes raw bytes. N in 1..=1048576, else exit 2. JSON: `{"random":"<hex>"}`.

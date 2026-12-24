@@ -58,6 +58,8 @@ New to TPMs? Start with `r2tpm docs`.
 |---|---|
 | `info` | manufacturer, firmware, spec revision, PCR banks, algorithms, lockout state |
 | `slots` | used and free transient / persistent / NV slots |
+| `jwt` | issue and verify TPM-signed JWTs (RS256/ES256, kid = certificate fingerprint) |
+| `serve` | HTTP attestation service plus a dark server-rendered web page (`/attest`, `/verify`, `/clock`) |
 | `clock` | TPM time, reset/restart counters, lockout counter (tamper and drift checks) |
 | `random` | random bytes from the TPM |
 | `pcr list/read/extend` | read and extend Platform Configuration Registers |

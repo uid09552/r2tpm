@@ -104,6 +104,13 @@ pub enum Command {
     /// Verify a signature made by a TPM key
     #[command(after_help = "Learn more: r2tpm docs sign   (man r2tpm-sign)")]
     Verify(VerifyArgs),
+    /// Issue and verify signed JWTs (RS256/ES256) with a TPM key
+    #[command(subcommand)]
+    #[command(after_help = "Learn more: r2tpm docs jwt   (man r2tpm-jwt)")]
+    Jwt(JwtCmd),
+    /// Run a small HTTP attestation service (JWT issue and verify)
+    #[command(after_help = "Learn more: r2tpm docs serve   (man r2tpm-serve)")]
+    Serve(ServeArgs),
     /// Hash data using the TPM
     #[command(after_help = "Learn more: r2tpm docs hash   (man r2tpm-hash)")]
     Hash(HashArgs),
@@ -241,6 +248,74 @@ pub enum LockoutCmd {
         #[arg(long, value_name = "FILE")]
         lockout_auth_file: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum JwtCmd {
+    /// Sign a JSON payload as a JWT with a TPM key
+    Sign(JwtSignArgs),
+    /// Verify a JWT against a certificate and print its payload
+    Verify(JwtVerifyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct JwtSignArgs {
+    /// Persistent handle of the signing key (rsa2048 or ecc-p256)
+    #[arg(long, value_name = "HANDLE")]
+    pub key: String,
+    /// Certificate (PEM or DER) of that key; its SHA-256 fingerprint becomes the kid
+    #[arg(long, value_name = "FILE")]
+    pub cert: String,
+    /// JSON object payload ('-' for stdin)
+    #[arg(short, long, value_name = "FILE", default_value = "-")]
+    pub payload: String,
+    /// Add an exp claim this many seconds from now
+    #[arg(long, value_name = "SECONDS")]
+    pub expires_in: Option<u64>,
+    /// File with the key password ('-' for stdin)
+    #[arg(long, value_name = "FILE")]
+    pub auth_file: Option<String>,
+    /// Output file ('-' for stdout)
+    #[arg(short, long, value_name = "FILE", default_value = "-")]
+    pub output: String,
+}
+
+#[derive(Args, Debug)]
+pub struct JwtVerifyArgs {
+    /// Certificate (PEM or DER) holding the public key
+    #[arg(long, value_name = "FILE")]
+    pub cert: String,
+    /// Token file ('-' for stdin)
+    #[arg(short, long, value_name = "FILE", default_value = "-")]
+    pub input: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ServeArgs {
+    /// Persistent handle of the signing key (rsa2048 or ecc-p256)
+    #[arg(long, value_name = "HANDLE")]
+    pub key: String,
+    /// Certificate (PEM or DER) of that key
+    #[arg(long, value_name = "FILE")]
+    pub cert: String,
+    /// File with the bearer token clients must send (at least 16 characters)
+    #[arg(long, value_name = "FILE")]
+    pub token_file: String,
+    /// Address to listen on (no TLS: keep it on loopback or put a TLS proxy in front)
+    #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8443")]
+    pub listen: String,
+    /// Lifetime in seconds of issued tokens
+    #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    pub expires_in: u64,
+    /// Largest accepted request body in bytes
+    #[arg(long, value_name = "BYTES", default_value_t = 65536)]
+    pub max_body: usize,
+    /// File with the key password ('-' for stdin)
+    #[arg(long, value_name = "FILE")]
+    pub auth_file: Option<String>,
+    /// Do not serve the web page at / (API endpoints only)
+    #[arg(long)]
+    pub no_ui: bool,
 }
 
 #[derive(Subcommand, Debug)]

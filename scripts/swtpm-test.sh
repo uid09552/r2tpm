@@ -72,6 +72,55 @@ check "nv define" R nv define 0x01000010 --size 64
 fails "nv define twice" 2 R nv define 0x01000010 --size 64
 echo -n "hello nv" > nv.in; check "nv write" R nv write 0x01000010 -i nv.in
 R nv read 0x01000010 -o nv.out >/dev/null 2>&1; [ "$(stat -c %s nv.out)" = 64 ] && head -c 8 nv.out | cmp -s nv.in - && ok "nv read returns what was written" || bad "nv roundtrip"
+# --- jwt + serve
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key 2>/dev/null
+for k in ecc:0x81000001 rsa:0x81000002; do
+  n=${k%%:*}; h=${k##*:}
+  openssl x509 -new -force_pubkey $n.pem -subj "/CN=r2tpm test $n" -signkey ca.key -days 2 -out $n.crt
+  echo '{"sub":"device-1","nonce":"abc"}' > pl.json
+  R jwt sign --key $h --cert $n.crt -p pl.json --expires-in 60 -o $n.jwt && ok "jwt sign $n" || bad "jwt sign $n"
+  R jwt verify --cert $n.crt -i $n.jwt --json | grep -q '"valid": true' && ok "jwt verify $n" || bad "jwt verify $n"
+  want=$(openssl x509 -in $n.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr A-F a-f)
+  hdr=$(echo "$(cut -d. -f1 $n.jwt | tr '_-' '/+')==" | base64 -d 2>/dev/null || true)
+  echo "$hdr" | grep -q "\"kid\":\"$want\"" && ok "jwt kid is the certificate fingerprint ($n)" || bad "jwt kid ($n)"
+  t=$(cat $n.jwt); fails "jwt tampered payload rejected ($n)" 4 R jwt verify --cert $n.crt -i <(echo "${t%%.*}.eyJzdWIiOiJldmlsIn0.${t##*.}")
+  R jwt sign --key $h --cert $n.crt -p pl.json --expires-in 60 -o - | R jwt verify --cert $n.crt >/dev/null 2>&1 && ok "jwt via pipe ($n)" || bad "jwt via pipe ($n)"
+done
+fails "jwt wrong certificate for key" 2 R jwt sign --key 0x81000001 --cert rsa.crt -p pl.json
+fails "jwt token for other cert rejected" 4 R jwt verify --cert rsa.crt -i ecc.jwt
+fails "jwt payload not an object" 2 bash -c "echo '[1]' | '$BIN' --device tcp:127.0.0.1:$PORT jwt sign --key 0x81000001 --cert ecc.crt"
+R jwt sign --key 0x81000001 --cert ecc.crt -p pl.json --expires-in 0 -o old.jwt; sleep 1
+fails "jwt expired token rejected" 4 R jwt verify --cert ecc.crt -i old.jwt
+echo "0123456789abcdef-test-token" > tok.pw
+"$BIN" --device tcp:127.0.0.1:$PORT serve --key 0x81000001 --cert ecc.crt --token-file tok.pw --listen 127.0.0.1:18443 >serve.log 2>&1 &
+SRV=$!; sleep 1.5
+H="Authorization: Bearer $(cat tok.pw)"
+[ "$(curl -s http://127.0.0.1:18443/healthz)" = ok ] && ok "serve healthz" || bad "serve healthz"
+curl -s http://127.0.0.1:18443/certificate | cmp -s - <(openssl x509 -in ecc.crt) && ok "serve certificate" || bad "serve certificate"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST --data '{}' http://127.0.0.1:18443/attest)" = 401 ] && ok "serve rejects missing token" || bad "serve auth"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST --data 'nope' -H "$H" http://127.0.0.1:18443/attest)" = 400 ] && ok "serve rejects bad payload" || bad "serve bad payload"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "$H" http://127.0.0.1:18443/nv)" = 404 ] && ok "serve has no nv endpoints" || bad "serve nv"
+TOK=$(curl -s -X POST --data '{"sub":"web"}' -H "$H" http://127.0.0.1:18443/attest | sed -n 's/.*"token": "\([^"]*\)".*/\1/p')
+[ -n "$TOK" ] && ok "serve attest" || bad "serve attest"
+curl -s -X POST --data "$TOK" -H "$H" http://127.0.0.1:18443/verify | grep -q '"valid": true' && ok "serve verify" || bad "serve verify"
+echo "$TOK" | R jwt verify --cert ecc.crt >/dev/null 2>&1 && ok "cli verifies a token issued by serve" || bad "cli verify of serve token"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST --data "${TOK%.*}.$(printf A%.0s $(seq 86))" -H "$H" http://127.0.0.1:18443/verify)" = 401 ] && ok "serve verify rejects tampered token" || bad "serve tampered"
+curl -s -H "$H" http://127.0.0.1:18443/clock | grep -q clock_ms && ok "serve clock" || bad "serve clock"
+U=http://127.0.0.1:18443; O="Origin: $U"
+curl -s $U/ | grep -q 'name="token"' && ok "ui shows login when anonymous" || bad "ui login page"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$O" --data-urlencode "token=wrong-token-value" $U/login)" = 401 ] && ok "ui rejects wrong token" || bad "ui wrong token"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Origin: http://evil.example" --data-urlencode "token=$(cat tok.pw)" $U/login)" = 403 ] && ok "ui refuses cross-site login" || bad "ui csrf"
+curl -s -c jar -o /dev/null -X POST -H "$O" --data-urlencode "token=$(cat tok.pw)" $U/login
+grep -q "HttpOnly" jar && ok "ui session cookie is HttpOnly" || bad "ui cookie flags"
+curl -s -b jar $U/ | grep -q 'r2tpm clock' && ok "ui dashboard after login" || bad "ui dashboard"
+curl -s -b jar -X POST -H "$O" --data-urlencode 'payload={"sub":"<script>alert(1)</script>"}' $U/ui/attest > ui.html
+grep -q 'ISSUED' ui.html && ! grep -q '<script>alert' ui.html && grep -q '&lt;script&gt;' ui.html && ok "ui signs and escapes output" || bad "ui sign/escape"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -b jar -X POST --data 'x=1' $U/ui/attest)" = 403 ] && ok "ui post without origin refused" || bad "ui origin required"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -b jar -H "$H" $U/clock)" = 200 ] && ok "api still works with bearer" || bad "api bearer"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -b jar -X POST --data '{}' $U/attest)" = 401 ] && ok "cookie does not grant API access" || bad "cookie vs api"
+curl -s -b jar -X POST -H "$O" $U/logout -o /dev/null -c jar
+curl -s -b jar $U/ | grep -q 'name="token"' && ok "ui logout" || bad "ui logout"
+kill $SRV 2>/dev/null; wait $SRV 2>/dev/null || true
 # --- lockout
 R lockout show --json | grep -q '"in_lockout": false' && ok "lockout show" || bad "lockout show"
 check "lockout reset" R lockout reset

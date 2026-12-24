@@ -12,6 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Tag must match the version in Cargo.toml
+        run: |
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "${GITHUB_REF_NAME}" = "v$v" || { echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version $v"; exit 1; }
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -26,6 +30,7 @@ jobs:
           cp target/x86_64-unknown-linux-gnu/release/r2tpm out/r2tpm
           cp target/x86_64-pc-windows-gnu/release/r2tpm.exe out/r2tpm.exe
           cp -r man out/man
+          cp LICENSE NOTICE README.md out/
       - uses: actions/upload-artifact@v4
         with: { name: unsigned, path: out, if-no-files-found: error }
 
@@ -52,9 +57,11 @@ jobs:
             $sig = Get-AuthenticodeSignature out\r2tpm.exe
             if (-not $sig.SignerCertificate) { throw "no signature found" }
             $sig | Format-List Status, StatusMessage, SignerCertificate
+            # Public signer certificate, so users can check the fingerprint.
+            [IO.File]::WriteAllBytes((Join-Path $PWD 'out\r2tpm-signing.cer'), $sig.SignerCertificate.Export('Cert'))
           } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
       - uses: actions/upload-artifact@v4
-        with: { name: windows-signed, path: out/r2tpm.exe, if-no-files-found: error }
+        with: { name: windows-signed, path: "out/r2tpm.exe\nout/r2tpm-signing.cer", if-no-files-found: error }
 
   release:
     needs: [build, sign-windows]
@@ -75,8 +82,11 @@ jobs:
           test -n "$LINUX_KEY_B64" || { echo "missing LINUX_SIGNING_KEY_BASE64 secret"; exit 1; }
           mkdir -p dist pkg
           chmod +x out/r2tpm
-          tar -C out -czf "dist/r2tpm-${VERSION}-linux-x86_64.tar.gz" r2tpm man
-          (cd signed && zip -q "../dist/r2tpm-${VERSION}-windows-x86_64.zip" r2tpm.exe)
+          tar -C out -czf "dist/r2tpm-${VERSION}-linux-x86_64.tar.gz" r2tpm man LICENSE NOTICE README.md
+          cp out/LICENSE out/NOTICE signed/
+          (cd signed && zip -q "../dist/r2tpm-${VERSION}-windows-x86_64.zip" r2tpm.exe LICENSE NOTICE)
+          cp signed/r2tpm-signing.cer dist/
+          echo "windows signer sha256: $(openssl x509 -inform der -in dist/r2tpm-signing.cer -noout -fingerprint -sha256)" | tee dist/WINDOWS_SIGNER_FINGERPRINT.txt
           (cd dist && sha256sum * > SHA256SUMS)
           key="$RUNNER_TEMP/linux.key"
           (umask 077; echo "$LINUX_KEY_B64" | base64 -d > "$key")

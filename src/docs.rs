@@ -611,6 +611,144 @@ $ r2tpm clock --json"
         see_also: &["clock", "hierarchies", "info"],
     },
     Topic {
+        name: "jwt",
+        aliases: &["token"],
+        kind: Kind::Command,
+        summary: "Issue and verify signed JWTs with a TPM key",
+        sections: &[
+            sec!(
+                "PURPOSE",
+                [Para(
+                    "Turn a JSON payload into a JSON Web Token (JWT) signed by a key that never leaves the TPM. Anyone holding the matching certificate can verify the token, so it proves 'this statement came from the machine that owns this TPM key'. Typical use: a device attests facts about itself to a server."
+                ),]
+            ),
+            sec!(
+                "USAGE",
+                [Example(
+                    "$ echo '{\"sub\":\"device-1\"}' | r2tpm jwt sign --key 0x81000001 \\\n      --cert device.crt --expires-in 300 > token.jwt\n$ r2tpm jwt verify --cert device.crt -i token.jwt\nvalid:    true\nalg:      ES256\nkid:      06f0c60d...\npayload:  {\"iat\":1798104776,\"exp\":1798105076,\"sub\":\"device-1\"}"
+                )]
+            ),
+            sec!(
+                "HOW IT WORKS",
+                [Bullets(&[
+                    "Algorithm follows the key: rsa2048 gives RS256, ecc-p256 gives ES256. Other key types are refused.",
+                    "The header carries kid = the lowercase hex SHA-256 fingerprint of the certificate (the same value as openssl x509 -fingerprint -sha256 without colons) and x5t#S256, the same hash in base64url.",
+                    "sign checks that the certificate really holds the public key of --key, so a token can never carry a kid that points at the wrong certificate.",
+                    "The payload must be a JSON object. r2tpm adds iat (now) unless present, and exp when --expires-in is given. Everything else is kept as you wrote it.",
+                ]),]
+            ),
+            sec!(
+                "VERIFY CHECKS",
+                [Bullets(&[
+                    "Token has exactly three base64url parts; the algorithm must equal the one implied by the certificate key ('none' and mismatches are rejected).",
+                    "kid must equal the certificate's fingerprint.",
+                    "The signature is checked by the TPM (the public key is loaded for verification only). Invalid gives exit 4.",
+                    "exp and nbf are compared with the system clock; an expired token gives exit 4.",
+                    "Trust in the certificate itself is yours to decide: r2tpm does not check its chain. Pin the certificate you expect.",
+                ]),]
+            ),
+            sec!(
+                "OPTIONS",
+                [Table(
+                    &["flag", "meaning"],
+                    &[
+                        &[
+                            "--key HANDLE",
+                            "sign: persistent key, e.g. 0x81000001 (see: r2tpm key list)."
+                        ],
+                        &[
+                            "--cert FILE",
+                            "Certificate in PEM or DER. For sign it must belong to the key."
+                        ],
+                        &[
+                            "-p, --payload FILE",
+                            "sign: JSON object ('-' for stdin, default)."
+                        ],
+                        &["--expires-in SECONDS", "sign: add an exp claim."],
+                        &[
+                            "--auth-file FILE",
+                            "sign: password of the key, if it has one."
+                        ],
+                        &[
+                            "-i, --input FILE",
+                            "verify: the token ('-' for stdin, default)."
+                        ],
+                        &[
+                            "-o, --output FILE",
+                            "sign: where to write the token ('-' for stdout, default)."
+                        ],
+                    ]
+                ),]
+            ),
+        ],
+        see_also: &["serve", "sign", "key", "clock"],
+    },
+    Topic {
+        name: "serve",
+        aliases: &["server", "http"],
+        kind: Kind::Command,
+        summary: "Run a small HTTP attestation service",
+        sections: &[
+            sec!(
+                "PURPOSE",
+                [Para(
+                    "Offers jwt sign and verify over HTTP so other programs can ask this machine's TPM to attest. It is one process, one request at a time, standard library only."
+                ),]
+            ),
+            sec!(
+                "USAGE",
+                [Example(
+                    "$ r2tpm serve --key 0x81000001 --cert device.crt --token-file api.token\n$ curl -H \"Authorization: Bearer $(cat api.token)\" \\\n      --data '{\"sub\":\"web\"}' http://127.0.0.1:8443/attest"
+                )]
+            ),
+            sec!(
+                "ENDPOINTS",
+                [Table(
+                    &["request", "meaning"],
+                    &[
+                        &["GET /healthz", "Returns ok. No token needed."],
+                        &[
+                            "GET /certificate",
+                            "The certificate in PEM. No token needed."
+                        ],
+                        &[
+                            "POST /attest",
+                            "Body: a JSON object. Answer: {\"token\": \"...\"}. The token expires after --expires-in seconds (default 300)."
+                        ],
+                        &[
+                            "POST /verify",
+                            "Body: a token. Answer: valid, alg, kid and payload; 401 with the reason if invalid."
+                        ],
+                        &[
+                            "GET /clock",
+                            "TPM time, clock, reset and restart counters (see: r2tpm docs clock)."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "WEB PAGE",
+                [Bullets(&[
+                    "Open http://127.0.0.1:8443/ in a browser: a dark, terminal-style page rendered by the server (plain HTML and CSS, no JavaScript, no framework). Log in with the same token; the page shows the TPM clock and certificate and has forms to sign a payload and verify a token.",
+                    "The browser gets a session cookie (HttpOnly, SameSite=Strict, 30 minutes, kept in memory only). The cookie works for the page only, never for the API endpoints.",
+                    "Forms are refused unless Origin or Referer matches the Host header; all shown values are HTML-escaped and a strict Content-Security-Policy is sent. A wrong login waits 0.75 s.",
+                    "--no-ui turns the page off and leaves only the API.",
+                ]),]
+            ),
+            sec!(
+                "SECURITY",
+                [Bullets(&[
+                    "Every endpoint except /healthz and /certificate needs 'Authorization: Bearer TOKEN'. The token comes from --token-file (at least 16 characters) and is compared in constant time.",
+                    "Listens on 127.0.0.1:8443 by default. There is no TLS: if you listen on another address, put a TLS proxy in front, or the token travels in clear text.",
+                    "Only these endpoints exist. Commands that change the TPM (nv, key create/delete, pcr extend, lockout, ...) are deliberately not served.",
+                    "Limits: 16 KiB of headers, --max-body bytes of body (default 65536), 10 s timeouts. Requests are handled one at a time, so a busy client delays others.",
+                    "The key password (--auth-file) is read once at start and never logged.",
+                ]),]
+            ),
+        ],
+        see_also: &["jwt", "clock", "key"],
+    },
+    Topic {
         name: "random",
         aliases: &[],
         kind: Kind::Command,

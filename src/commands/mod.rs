@@ -11,15 +11,18 @@ mod hash;
 mod identity;
 mod idevid;
 mod info;
+mod jwt;
 mod key;
 mod lockout;
 mod nv;
 mod pcr;
 mod quote;
 mod random;
+mod serve;
 mod sign;
 mod slots;
 mod util;
+mod webui;
 
 use crate::cli::Command;
 use crate::error::{Error, Result};
@@ -75,6 +78,8 @@ pub fn run(ctx: &Ctx, cmd: &Command) -> Result<()> {
         Docs(a) => docs::run(ctx, a),
         Info => info::run(ctx),
         Clock => clock::run(ctx),
+        Jwt(c) => jwt::run(ctx, c),
+        Serve(a) => serve::run(ctx, a),
         Lockout(c) => lockout::run(ctx, c),
         Slots => slots::run(ctx),
         Pcr(c) => pcr::run(ctx, c),

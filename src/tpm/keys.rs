@@ -15,6 +15,7 @@ pub const CC_CREATE: u32 = 0x0000_0153;
 pub const CC_LOAD: u32 = 0x0000_0157;
 pub const CC_SEQUENCE_UPDATE: u32 = 0x0000_015C;
 pub const CC_RSA_DECRYPT: u32 = 0x0000_0159;
+pub const CC_LOAD_EXTERNAL: u32 = 0x0000_0167;
 pub const CC_SIGN: u32 = 0x0000_015D;
 pub const CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
 pub const CC_RSA_ENCRYPT: u32 = 0x0000_0174;
@@ -242,6 +243,43 @@ pub fn load(
         "Load",
     )?
     .handles[0])
+}
+
+/// TPM2_LoadExternal: load only a public key (verify-only, in the NULL hierarchy).
+pub fn load_external(t: &mut dyn Transport, key: &super::public::Key) -> Result<u32> {
+    use super::public::Key;
+    let mut p = Writer::new();
+    p.u16(match key {
+        Key::Rsa { .. } => 0x0001,
+        _ => 0x0023,
+    })
+    .u16(0x000B)
+    .u32(SIGN)
+    .tpm2b(&[])
+    .u16(ALG_NULL);
+    match key {
+        Key::Rsa {
+            bits,
+            exponent,
+            modulus,
+        } => {
+            p.u16(ALG_NULL)
+                .u16(*bits)
+                .u32(if *exponent == 65537 { 0 } else { *exponent })
+                .tpm2b(modulus);
+        }
+        Key::Ecc { curve, x, y } => {
+            p.u16(ALG_NULL).u16(*curve).u16(ALG_NULL).tpm2b(x).tpm2b(y);
+        }
+        _ => {
+            return Err(Error::Usage(
+                "only RSA and ECC public keys can be loaded".into(),
+            ));
+        }
+    }
+    let mut body = Writer::new();
+    body.tpm2b(&[]).tpm2b(&p.into_vec()).u32(RH_NULL);
+    Ok(execute_h(t, CC_LOAD_EXTERNAL, &body.into_vec(), 1, "LoadExternal")?.handles[0])
 }
 
 /// EvictControl: persist a transient object at `persistent`, or remove a persistent one

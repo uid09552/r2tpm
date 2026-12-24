@@ -121,6 +121,61 @@ pub fn spki_ec(curve: u16, x: &[u8], y: &[u8]) -> Option<Vec<u8>> {
     Some(tlv(0x30, &[alg, tlv(0x03, &point)].concat()))
 }
 
+/// Parse a SubjectPublicKeyInfo (RSA, or EC on P-256/384/521) into a TPM-style key.
+pub fn spki_to_key(spki: &[u8]) -> Result<crate::tpm::public::Key> {
+    use crate::tpm::public::Key;
+    let mut s = parse(spki)?.0.content;
+    let alg = expect(&mut s, 0x30)?;
+    let bits = expect(&mut s, 0x03)?;
+    let key = bits
+        .content
+        .split_first()
+        .filter(|(unused, _)| **unused == 0)
+        .map(|(_, k)| k)
+        .ok_or_else(|| bad("bad BIT STRING"))?;
+    let mut a = alg.content;
+    let oid = expect(&mut a, 0x06)?;
+    let strip = |b: &[u8]| {
+        b.iter()
+            .copied()
+            .skip_while(|x| *x == 0)
+            .collect::<Vec<u8>>()
+    };
+    if oid.content == OID_RSA {
+        let mut k = expect(&mut &key[..], 0x30)?.content;
+        let n = strip(expect(&mut k, 0x02)?.content);
+        let e = strip(expect(&mut k, 0x02)?.content);
+        if e.len() > 4 || n.is_empty() {
+            return Err(bad("unsupported RSA key"));
+        }
+        let exponent = e.iter().fold(0u32, |a, b| a << 8 | *b as u32);
+        let bits = (n.len() * 8) as u16;
+        Ok(Key::Rsa {
+            bits,
+            exponent,
+            modulus: n,
+        })
+    } else if oid.content == OID_EC {
+        let curve_oid = expect(&mut a, 0x06)?;
+        let (curve, size) = match curve_oid.content {
+            c if c == OID_P256 => (3u16, 32usize),
+            c if c == OID_P384 => (4, 48),
+            c if c == OID_P521 => (5, 66),
+            _ => return Err(bad("unsupported EC curve")),
+        };
+        if key.len() != 1 + 2 * size || key[0] != 4 {
+            return Err(bad("unsupported EC point encoding"));
+        }
+        Ok(Key::Ecc {
+            curve,
+            x: key[1..1 + size].to_vec(),
+            y: key[1 + size..].to_vec(),
+        })
+    } else {
+        Err(bad("unsupported public key algorithm"))
+    }
+}
+
 // ---- certificate summary --------------------------------------------------
 
 pub struct CertInfo {
