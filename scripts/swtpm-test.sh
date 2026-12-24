@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Integration test against a software TPM (swtpm in Docker). Never touches a real TPM.
+# Usage: scripts/swtpm-test.sh [path-to-r2tpm]   (needs docker, openssl)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+BIN=$(realpath "${1:-target/debug/r2tpm}")
+PORT=${SWTPM_PORT:-23210}
+NAME=rust2tpm-swtpm-test
+WORK=$(mktemp -d); trap 'docker rm -f $NAME >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+
+docker image inspect rust2tpm-swtpm >/dev/null 2>&1 || docker build -q -t rust2tpm-swtpm scripts/swtpm >/dev/null
+docker rm -f $NAME >/dev/null 2>&1 || true
+docker run -d --name $NAME -p 127.0.0.1:$PORT:2321 rust2tpm-swtpm >/dev/null
+sleep 2
+R() { "$BIN" --device "tcp:127.0.0.1:$PORT" "$@"; }
+pass=0; fail=0
+ok()   { pass=$((pass+1)); echo "ok   - $1"; }
+bad()  { fail=$((fail+1)); echo "FAIL - $1"; }
+check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+fails() { local name=$1 code=$2; shift 2; set +e; "$@" >/dev/null 2>&1; local rc=$?; set -e; [ "$rc" = "$code" ] && ok "$name (exit $code)" || bad "$name (wanted $code, got $rc)"; }
+
+cd "$WORK"; echo "hello tpm" > msg; head -c 5000 /dev/urandom > big; head -c 3000 /dev/urandom > plain
+# --- read-only
+check "info"                 R info
+check "slots"                R slots
+check "pcr read"             R pcr read --index 0,1
+check "nv list"              R nv list
+fails "pcr index out of range" 2 R pcr read --index 99
+fails "nv read missing index"  5 R nv read 0x01000999
+# --- hash
+[ "$(echo -n abc | R hash)" = "$(echo -n abc | sha256sum | cut -d' ' -f1)" ] && ok "hash small" || bad "hash small"
+[ "$(R hash -i big)" = "$(sha256sum big | cut -d' ' -f1)" ] && ok "hash sequence (5000 B)" || bad "hash sequence"
+# --- keys
+check "create ecc"  R key create --alg ecc-p256 --persist 0x81000001
+check "create rsa"  R key create --alg rsa2048  --persist 0x81000002
+check "create aes"  R key create --alg aes128   --persist 0x81000003
+fails "create on used handle" 2 R key create --persist 0x81000001
+[ "$(R key list --all --plain | wc -l)" = 3 ] && ok "no leaked transient handles" || bad "leaked handles"
+# --- sign / verify (+ OpenSSL interop)
+R key show 0x81000001 --plain > ecc.pem; R key show 0x81000002 --plain > rsa.pem
+for k in 0x81000001 0x81000002; do
+  check "sign+verify $k" bash -c "'$BIN' --device tcp:127.0.0.1:$PORT sign --key $k -i msg -o s.bin && '$BIN' --device tcp:127.0.0.1:$PORT verify --key $k -i msg --signature s.bin"
+  fails "verify tampered $k" 4 bash -c "echo bad | '$BIN' --device tcp:127.0.0.1:$PORT verify --key $k --signature s.bin"
+done
+R sign --key 0x81000001 -i msg --format der -o e.der; check "openssl verifies ECDSA" openssl dgst -sha256 -verify ecc.pem -signature e.der msg
+R sign --key 0x81000002 -i msg --format der -o r.sig; check "openssl verifies RSASSA" openssl dgst -sha256 -verify rsa.pem -signature r.sig msg
+# --- encrypt / decrypt
+echo secret | openssl pkeyutl -encrypt -pubin -inkey rsa.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -out o.ct
+[ "$(R decrypt --key 0x81000002 -i o.ct)" = secret ] && ok "TPM decrypts openssl OAEP" || bad "OAEP interop"
+R encrypt --key 0x81000003 -i plain -o a.ct; R decrypt --key 0x81000003 -i a.ct -o a.out
+cmp -s plain a.out && ok "aes roundtrip (3000 B)" || bad "aes roundtrip"
+fails "encrypt with signing-only key" 2 R encrypt --key 0x81000001 -i msg
+R clock --json | grep -q clock_ms && ok "clock reports counters" || bad "clock reports counters"
+fails "rsa input too long"            2 bash -c "head -c 300 /dev/urandom | '$BIN' --device tcp:127.0.0.1:$PORT encrypt --key 0x81000002"
+# --- passwords
+printf 'keypw\n' > good.pw; printf wrong > bad.pw
+R key create --alg ecc-p256 --persist 0x81000010 --key-auth-file good.pw >/dev/null
+fails "sign without password"    4 R sign --key 0x81000010 -i msg -o /dev/null
+fails "sign with wrong password" 4 R sign --key 0x81000010 -i msg --auth-file bad.pw -o /dev/null
+check "sign with password"       R sign --key 0x81000010 -i msg --auth-file good.pw -o /dev/null
+# --- Milestone 3: pcr extend, nv, quote, ek create
+D=$(echo -n hello | sha256sum | cut -d' ' -f1)
+EXPECT=$(printf '%064d' 0 | xxd -r -p | cat - <(echo -n "$D" | xxd -r -p) | sha256sum | cut -d' ' -f1)
+R pcr extend --index 16 --digest "$D" >/dev/null 2>&1
+[ "$(R pcr read --index 16 --plain | cut -f3)" = "$EXPECT" ] && ok "pcr extend matches independent hash" || bad "pcr extend value"
+fails "pcr extend 0 without --force" 7 R pcr extend --index 0 --digest "$D" </dev/null
+fails "pcr extend wrong digest length" 2 R pcr extend --index 16 --digest abcd
+fails "nv define out of owner range" 2 R nv define 0x02000000 --size 4
+check "nv define --dry-run changes nothing" R nv define 0x01000010 --size 64 --dry-run
+[ "$(R nv list --plain | wc -l)" = 0 ] && ok "dry run left no index" || bad "dry run defined an index"
+check "nv define" R nv define 0x01000010 --size 64
+fails "nv define twice" 2 R nv define 0x01000010 --size 64
+echo -n "hello nv" > nv.in; check "nv write" R nv write 0x01000010 -i nv.in
+R nv read 0x01000010 -o nv.out >/dev/null 2>&1; [ "$(stat -c %s nv.out)" = 64 ] && head -c 8 nv.out | cmp -s nv.in - && ok "nv read returns what was written" || bad "nv roundtrip"
+# --- nv counter
+check "counter define" R nv counter define 0x01000030
+fails "counter read before first increment" 5 R nv counter read 0x01000030
+R nv counter increment 0x01000030 >/dev/null 2>&1
+R nv counter increment 0x01000030 --json | grep -q '"value": 2' && ok "counter increments" || bad "counter increments"
+R nv counter read 0x01000030 --json | grep -q '"value": 2' && ok "counter read" || bad "counter read"
+fails "nv write refused on counter" 2 bash -c "echo x | '$BIN' --device tcp:127.0.0.1:$PORT nv write 0x01000030 -i -"
+fails "counter cmd on ordinary index" 2 R nv counter read 0x01000010
+R nv undefine 0x01000030 --force >/dev/null 2>&1 && ok "counter undefine" || bad "counter undefine"
+fails "nv write larger than index" 2 R nv write 0x01000010 -i big
+printf 'idxpw\n' > idx.pw; R nv define 0x01000011 --size 16 --index-auth-file idx.pw >/dev/null 2>&1
+echo -n secret | R nv write 0x01000011 -i - --auth-file idx.pw >/dev/null 2>&1
+[ "$(R nv read 0x01000011 --auth-file idx.pw --json | grep -c 736563726574)" = 1 ] && ok "nv with index password" || bad "nv index password"
+fails "nv undefine without --force" 7 R nv undefine 0x01000010 </dev/null
+check "nv undefine" R nv undefine 0x01000010 --force
+R nv undefine 0x01000011 --force >/dev/null 2>&1
+NONCE=$(openssl rand -hex 16)
+R quote --key 0x81000001 --pcr 0,1,16 --nonce "$NONCE" --attest-out q.att --signature-out q.sig >/dev/null 2>&1
+check "quote verifies" R verify --key 0x81000001 -i q.att --signature q.sig
+head -c 64 q.att > q.bad; fails "tampered quote rejected" 4 R verify --key 0x81000001 -i q.bad --signature q.sig
+fails "quote without --pcr" 2 R quote --key 0x81000001 --nonce 00
+R ek create --alg rsa2048 --plain > ek_rsa.pem 2>/dev/null; R ek create --alg ecc-p256 --plain > ek_ecc.pem 2>/dev/null
+docker exec $NAME sh -c 'export TPM2TOOLS_TCTI=swtpm:host=127.0.0.1,port=2321; cd /tmp
+  tpm2_createek -c r.ctx -G rsa -u r.pub >/dev/null 2>&1 && tpm2_readpublic -c r.ctx -f pem -o r.pem >/dev/null 2>&1; tpm2_flushcontext -t >/dev/null 2>&1
+  tpm2_createek -c e.ctx -G ecc256 -u e.pub >/dev/null 2>&1 && tpm2_readpublic -c e.ctx -f pem -o e.pem >/dev/null 2>&1
+  tpm2_flushcontext -t >/dev/null 2>&1; cat r.pem' > ref_rsa.pem 2>/dev/null || true
+docker exec $NAME cat /tmp/e.pem > ref_ecc.pem 2>/dev/null || true
+cmp -s ek_rsa.pem ref_rsa.pem && ok "RSA EK identical to tpm2-tools" || bad "RSA EK differs from tpm2-tools"
+cmp -s ek_ecc.pem ref_ecc.pem && ok "ECC EK identical to tpm2-tools" || bad "ECC EK differs from tpm2-tools"
+check "ek create --persist" R ek create --alg rsa2048 --persist 0x81010001
+[ "$(R ek list --plain | cut -f1)" = 0x81010001 ] && ok "ek list finds persisted EK" || bad "ek list"
+fails "ek create ecc-p384 (unsupported)" 2 R ek create --alg ecc-p384
+# --- built-in docs / man pages (no TPM needed)
+check "docs index"            R docs
+check "docs slots"            R docs slots
+check "docs alias range_start" R docs range_start
+fails "docs unknown topic"  2 R docs nosuchtopic
+R docs --man-dir "$WORK/man" >/dev/null 2>&1; [ -f "$WORK/man/r2tpm.1" ] && [ -f "$WORK/man/r2tpm-handles.7" ] && ok "man pages generated" || bad "man pages"
+# --- delete
+fails "delete without --force (no tty)" 7 R key delete 0x81000003 </dev/null
+check "delete --force"                   R key delete 0x81000003 --force
+fails "delete again"                     5 R key delete 0x81000003 --force
+echo; echo "$pass passed, $fail failed"; [ "$fail" = 0 ]

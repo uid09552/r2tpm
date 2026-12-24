@@ -1,0 +1,22 @@
+[package]
+name = "rust2tpm"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal-dependency command-line tool for TPM 2.0 devices"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[[bin]]
+name = "r2tpm"
+path = "src/main.rs"
+
+# Dependency policy: see docs/architecture.md. Adding a crate requires a
+# justification in that file. clap is the only runtime dependency.
+[dependencies]
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "env"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

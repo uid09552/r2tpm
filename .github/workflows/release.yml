@@ -1,0 +1,90 @@
+name: release
+# Runs when a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0).
+# Required repository secrets (create them with `make keys`):
+#   WINDOWS_PFX_BASE64, WINDOWS_PFX_PASSWORD, LINUX_SIGNING_KEY_BASE64
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+      - run: make test
+      - run: make all
+      - run: make man
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp target/x86_64-unknown-linux-gnu/release/r2tpm out/r2tpm
+          cp target/x86_64-pc-windows-gnu/release/r2tpm.exe out/r2tpm.exe
+          cp -r man out/man
+      - uses: actions/upload-artifact@v4
+        with: { name: unsigned, path: out, if-no-files-found: error }
+
+  sign-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: unsigned, path: out }
+      - name: Authenticode sign
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if (-not $env:PFX_B64 -or -not $env:PFX_PASSWORD) { throw "missing WINDOWS_PFX_BASE64 / WINDOWS_PFX_PASSWORD secrets" }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+          $st = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          try {
+            & $st.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:PFX_PASSWORD out\r2tpm.exe
+            if ($LASTEXITCODE) { throw "signtool sign failed" }
+            # Self-signed certificates are not chain-trusted, so verify the signature is present and intact.
+            $sig = Get-AuthenticodeSignature out\r2tpm.exe
+            if (-not $sig.SignerCertificate) { throw "no signature found" }
+            $sig | Format-List Status, StatusMessage, SignerCertificate
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-signed, path: out/r2tpm.exe, if-no-files-found: error }
+
+  release:
+    needs: [build, sign-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: unsigned, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: windows-signed, path: signed }
+      - name: Package and sign
+        env:
+          LINUX_KEY_B64: ${{ secrets.LINUX_SIGNING_KEY_BASE64 }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test -n "$LINUX_KEY_B64" || { echo "missing LINUX_SIGNING_KEY_BASE64 secret"; exit 1; }
+          mkdir -p dist pkg
+          chmod +x out/r2tpm
+          tar -C out -czf "dist/r2tpm-${VERSION}-linux-x86_64.tar.gz" r2tpm man
+          (cd signed && zip -q "../dist/r2tpm-${VERSION}-windows-x86_64.zip" r2tpm.exe)
+          (cd dist && sha256sum * > SHA256SUMS)
+          key="$RUNNER_TEMP/linux.key"
+          (umask 077; echo "$LINUX_KEY_B64" | base64 -d > "$key")
+          openssl dgst -sha256 -sign "$key" -out dist/SHA256SUMS.sig dist/SHA256SUMS
+          openssl pkey -in "$key" -pubout -out dist/signing-public.pem
+          rm -f "$key"
+          openssl dgst -sha256 -verify dist/signing-public.pem -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
