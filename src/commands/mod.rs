@@ -13,6 +13,9 @@ mod idevid;
 mod info;
 mod jwt;
 mod key;
+mod license;
+mod license_enforce;
+mod license_state;
 mod lockout;
 mod nv;
 mod pcr;
@@ -79,6 +82,7 @@ pub fn run(ctx: &Ctx, cmd: &Command) -> Result<()> {
         Info => info::run(ctx),
         Clock => clock::run(ctx),
         Jwt(c) => jwt::run(ctx, c),
+        License(c) => license::run(ctx, c),
         Serve(a) => serve::run(ctx, a),
         Lockout(c) => lockout::run(ctx, c),
         Slots => slots::run(ctx),

@@ -5,7 +5,7 @@ use crate::tpm::command::{get_properties, read_clock};
 use crate::tpm::types::*;
 
 /// "1d 02:03:04.567" from milliseconds.
-fn human(ms: u64) -> String {
+pub(super) fn human(ms: u64) -> String {
     let (s, ms) = (ms / 1000, ms % 1000);
     let (d, s) = (s / 86400, s % 86400);
     format!(

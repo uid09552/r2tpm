@@ -153,7 +153,7 @@ pub fn get_random(t: &mut dyn Transport, len: usize) -> Result<Vec<u8>> {
 // ---- ReadClock ------------------------------------------------------------
 
 /// TPMS_TIME_INFO with its embedded TPMS_CLOCK_INFO.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClockInfo {
     /// Milliseconds since the TPM was last powered on (restarts at every power cycle).
     pub time: u64,
@@ -510,6 +510,9 @@ pub fn nv_define(
     )?;
     Ok(())
 }
+
+/// TPMA_NV_NO_DA: the index is not subject to dictionary-attack lockout.
+pub const NV_NO_DA: u32 = 1 << 25;
 
 /// NV type field for counters (bits 4-7 of the attributes).
 pub const NV_TYPE_COUNTER: u32 = 1 << 4;

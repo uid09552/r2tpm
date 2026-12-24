@@ -58,6 +58,7 @@ New to TPMs? Start with `r2tpm docs`.
 |---|---|
 | `info` | manufacturer, firmware, spec revision, PCR banks, algorithms, lockout state |
 | `slots` | used and free transient / persistent / NV slots |
+| `license` | offline device-bound licenses: issuer signature (ES256, RFC 8785), EK/IDevID binding, rollback-proof runtime state (TPM NV counter + HMAC), enforcement against clock and reboot tricks (`license check`). [Guide](docs/license-guide.md), [requirement](docs/licensing.md) |
 | `jwt` | issue and verify TPM-signed JWTs (RS256/ES256, kid = certificate fingerprint) |
 | `serve` | HTTP attestation service plus a dark server-rendered web page (`/attest`, `/verify`, `/clock`) |
 | `clock` | TPM time, reset/restart counters, lockout counter (tamper and drift checks) |
@@ -84,7 +85,7 @@ r2tpm key list --plain | cut -f1    # tab-separated, no header (stable)
 r2tpm key list --json | jq -r '.items[].handle'   # JSON (stable)
 ```
 
-Exit codes: `0` ok, `1` I/O, `2` usage, `3` no TPM device, `4` TPM error (wrong password, invalid signature…), `5` not found, `7` confirmation refused. Details: `r2tpm docs exit-codes`.
+Exit codes: `0` ok, `1` I/O, `2` usage, `3` no TPM device, `4` TPM error (wrong password, invalid signature…), `5` not found, `7` confirmation refused, `8` license expired, `9` license restricted mode. Details: `r2tpm docs exit-codes`.
 
 ### Safety
 

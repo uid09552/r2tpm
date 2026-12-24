@@ -3,6 +3,7 @@ mod commands;
 mod docs;
 mod error;
 mod json;
+mod jsonval;
 mod output;
 mod pem;
 mod tpm;

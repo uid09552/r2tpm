@@ -368,6 +368,16 @@ pub static TOPICS: &[Topic] = &[
                             "Confirmation refused",
                             "destructive command without a terminal and without --force"
                         ],
+                        &[
+                            "8",
+                            "License expired",
+                            "license check: runtime or calendar period used up"
+                        ],
+                        &[
+                            "9",
+                            "License restricted",
+                            "license check: unsafe clock, TPM epoch change, or incomplete state recovery"
+                        ],
                     ]
                 ),]
             ),
@@ -747,6 +757,256 @@ $ r2tpm clock --json"
             ),
         ],
         see_also: &["jwt", "clock", "key"],
+    },
+    Topic {
+        name: "license",
+        aliases: &["licence", "licensing"],
+        kind: Kind::Command,
+        summary: "Validate device-bound licenses and keep rollback-proof license state",
+        sections: &[
+            sec!(
+                "PURPOSE",
+                [Para(
+                    "A license is a JSON document signed by the licensing authority. It names the device it was issued for by the fingerprint of the TPM's endorsement key (EK) and, optionally, of the device's IDevID certificate. license validate checks that the license is genuine, unmodified, in its validity window and bound to the TPM in this machine, so a copied or edited license is rejected. Requirements: docs/licensing.md."
+                ),]
+            ),
+            sec!(
+                "WORKFLOW",
+                [Example(
+                    "issuer$  openssl genpkey -algorithm EC \\\n           -pkeyopt ec_paramgen_curve:P-256 -out issuer.key\nissuer$  openssl pkey -in issuer.key -pubout -out issuer.pub\ndevice$  r2tpm license fingerprint            # send to the issuer\ndevice$  r2tpm license template -o lic.json    # or the issuer fills it\nissuer$  r2tpm license canonicalize lic.json -o lic.payload\nissuer$  openssl dgst -sha256 -sign issuer.key lic.payload | base64 -w0\n         (put the result into signature.value)\ndevice$  r2tpm license validate lic.json \\\n           --issuer-key license-issuer-2026=issuer.pub"
+                )]
+            ),
+            sec!(
+                "LICENSE FIELDS",
+                [Table(
+                    &["field", "meaning"],
+                    &[
+                        &["schema_version", "Must be 1."],
+                        &[
+                            "license_id, product",
+                            "Non-empty strings. --product makes validate require a product."
+                        ],
+                        &[
+                            "issued_at, valid_until",
+                            "RFC 3339 UTC, e.g. 2027-12-01T00:00:00Z."
+                        ],
+                        &[
+                            "device_binding",
+                            "Object with ek_fingerprint and idevid_certificate_fingerprint."
+                        ],
+                        &[
+                            "  ek_fingerprint",
+                            "sha256: + hex SHA-256 of the EK public key (SubjectPublicKeyInfo DER). See license fingerprint."
+                        ],
+                        &[
+                            "  idevid_certificate_fingerprint",
+                            "sha256: + hex SHA-256 of the IDevID certificate DER, or null to not bind an IDevID."
+                        ],
+                        &[
+                            "entitlements",
+                            "Object with runtime_limit_seconds, features and data."
+                        ],
+                        &[
+                            "  runtime_limit_seconds",
+                            "Non-negative integer. Enforced by license check (exit 8 when used up)."
+                        ],
+                        &["  features", "Array of strings."],
+                        &[
+                            "  data",
+                            "Any JSON: your own signed entitlement data. Printed by validate so the application can use it."
+                        ],
+                        &[
+                            "signature",
+                            "{algorithm: ES256, key_id, value: base64 ECDSA P-256 signature, raw r||s or DER}."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "WHAT IS SIGNED",
+                [Para(
+                    "The signature covers the whole license except the signature object, in RFC 8785 canonical JSON form (keys sorted, no whitespace). So reformatting or reordering the file does not break it, but any change of a value does. license canonicalize prints exactly these bytes. Only integers are allowed (no fractions, |n| <= 2^53) and duplicate keys are rejected, so every license has one canonical form."
+                ),]
+            ),
+            sec!(
+                "validate CHECKS",
+                [Table(
+                    &["check", "fails when"],
+                    &[
+                        &[
+                            "schema",
+                            "a field is missing or malformed, or the JSON is invalid."
+                        ],
+                        &[
+                            "signature",
+                            "unknown algorithm or key_id, bad base64, or the signature does not match (checked by the TPM)."
+                        ],
+                        &["product", "--product differs from the license."],
+                        &[
+                            "validity",
+                            "now is before issued_at or not before valid_until. now is the OS clock unless --time gives a trusted time."
+                        ],
+                        &[
+                            "ek binding",
+                            "no EK of this TPM (persistent, certificate, or derived from the TCG templates) has the license fingerprint."
+                        ],
+                        &[
+                            "idevid binding",
+                            "the license binds an IDevID and no IDevID certificate here has that fingerprint."
+                        ],
+                        &[
+                            "idevid chain",
+                            "always warn: the certificate chain and the EK-to-IDevID binding are not verified yet."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "LICENSE STATE",
+                [
+                    Para(
+                        "enroll, status and checkpoint keep track of consumed runtime so that it survives reboots and cannot be rolled back. Two files hold the state, each signed with an HMAC key that lives inside the TPM. A TPM NV counter, which can only go up, says which file is current: the one whose recorded counter equals the TPM counter."
+                    ),
+                    Example(
+                        "$ r2tpm license enroll lic.json --issuer-key license-issuer-2026=issuer.pub\n$ r2tpm license checkpoint     # periodically, e.g. every 10 min\n$ r2tpm license status         # read-only"
+                    ),
+                    Bullets(&[
+                        "checkpoint adds the TPM-clock time since the last checkpoint, writes the next state to the other file, then increments the counter once. That increment is the commit, so power loss at any moment leaves either the old or the new state, never an older one.",
+                        "A restored backup, an edited file, a deleted state or a counter bumped from outside are all detected (exit 4). Missing state with an existing counter fails closed.",
+                        "After a TPM reset or restart, --epoch-policy continue (default) keeps counting while the TPM clock is continuous (orderly reboot, resume); a clock that went back after a power cut is rebased (that interval is not counted). rebase never counts across a reset; strict refuses (exit 9). A false clockSafe gives exit 9 unless --allow-unsafe-clock.",
+                        "The NV counter and a password-less state key are exempt from dictionary-attack lockout, so power cuts cannot lock the license out.",
+                        "enroll on an enrolled device needs --reenroll and confirmation or --force; old state then becomes invalid.",
+                    ]),
+                ]
+            ),
+            sec!(
+                "STATE FLAGS",
+                [Table(
+                    &["flag", "default and meaning"],
+                    &[
+                        &[
+                            "--state-dir DIR",
+                            "/var/lib/r2tpm (Windows: %ProgramData%\\r2tpm). Holds license-state-a.json and -b.json."
+                        ],
+                        &["--nv-index INDEX", "0x01800001. NV counter (owner range)."],
+                        &[
+                            "--state-key HANDLE",
+                            "0x81000180. Persistent HMAC key; reused if present."
+                        ],
+                        &[
+                            "--state-key-auth-file F",
+                            "Password of the state key (default none)."
+                        ],
+                        &[
+                            "--owner-auth-file F",
+                            "enroll: owner password to create key and counter."
+                        ],
+                        &[
+                            "--epoch-policy P",
+                            "check/checkpoint: continue (default), rebase or strict."
+                        ],
+                        &[
+                            "--allow-unsafe-clock",
+                            "proceed if clockSafe is false; counts only forward clock progress."
+                        ],
+                        &[
+                            "--clock-tolerance S",
+                            "check: allowed OS vs TPM clock difference, default 120 s."
+                        ],
+                        &[
+                            "--os-clock-policy P",
+                            "check: OS clock set back: warn (default) or restrict."
+                        ],
+                        &[
+                            "--require-idevid",
+                            "validate/enroll: fail if the license binds no IDevID."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "ENFORCEMENT: license check",
+                [
+                    Para(
+                        "license check is the single question an application asks at start and periodically: may I run? It validates the license, recovers the state, accounts the TPM time not yet checkpointed, compares the OS clock with the TPM clock, and returns one decision. Entitlements are printed only for ALLOW."
+                    ),
+                    Example(
+                        "$ r2tpm license check lic.json \\\n    --issuer-key license-issuer-2026=issuer.pub --checkpoint\n$ echo $?      # 0 allow, 8 expired, 9 restricted, 4 deny"
+                    ),
+                    Table(
+                        &["decision", "exit and meaning"],
+                        &[
+                            &["ALLOW", "0. Everything passed; run with the entitlements."],
+                            &[
+                                "EXPIRED",
+                                "8. Runtime used up, or the calendar period ended."
+                            ],
+                            &[
+                                "RESTRICTED",
+                                "9. Time cannot be trusted now: clockSafe false, strict epoch, clock went back, OS clock set back with --os-clock-policy restrict. Diagnostics only."
+                            ],
+                            &[
+                                "DENY",
+                                "4. Invalid or foreign license, tampered or rolled-back state, renewed license (reenroll)."
+                            ],
+                            &["NOT ENROLLED", "5. No state and no NV counter: run enroll."],
+                        ]
+                    ),
+                    Bullets(&[
+                        "Calendar time is never taken from the OS clock alone: r2tpm uses the later of the OS clock and a floor (last observed UTC + TPM time counted since). Setting the clock back cannot reopen an expired window; --time gives trusted time.",
+                        "--checkpoint also commits the state for ALLOW and EXPIRED, so consumption is durable.",
+                    ]),
+                ]
+            ),
+            sec!(
+                "status / checkpoint FIELDS",
+                [Table(
+                    &["field", "meaning"],
+                    &[
+                        &["generation", "Number of the state; +1 per checkpoint."],
+                        &["slot", "Which file is current: a or b."],
+                        &[
+                            "nv_counter",
+                            "Counter value this state was committed with (equals the TPM counter)."
+                        ],
+                        &[
+                            "consumed_ms",
+                            "Runtime counted so far. Never reset, not even by a reboot."
+                        ],
+                        &[
+                            "limit_ms, remaining_ms",
+                            "From entitlements.runtime_limit_seconds; runtime_expired when remaining is 0."
+                        ],
+                        &[
+                            "epoch_changes",
+                            "How often a TPM reset/restart happened between checkpoints."
+                        ],
+                        &[
+                            "uncounted_since_checkpoint_ms",
+                            "status: TPM time since the last checkpoint, counted at the next one."
+                        ],
+                        &[
+                            "elapsed_counted_ms",
+                            "checkpoint: time added by this checkpoint."
+                        ],
+                        &[
+                            "notes",
+                            "E.g. an uncommitted update from an interrupted checkpoint that was ignored."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "OUTPUT AND EXIT",
+                [Bullets(&[
+                    "A table of checks with pass, FAIL, skip or warn, then verdict and the entitlements as canonical JSON. --json prints {valid, license_id, product, checks, entitlements}.",
+                    "validate: exit 0 if no check failed, 4 if any did, 2 for usage errors (e.g. a missing --issuer-key). check: see ENFORCEMENT.",
+                    "--issuer-key KEY_ID=FILE takes a PEM or DER public key or certificate (ECC P-256). Give it several times to trust several issuer keys; the license's key_id selects one.",
+                    "Not yet: Ed25519, IDevID chain verification and the phase-4 recovery modes (docs/licensing.md).",
+                ]),]
+            ),
+        ],
+        see_also: &["ek", "idevid", "nv", "clock", "jwt"],
     },
     Topic {
         name: "random",

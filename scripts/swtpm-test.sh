@@ -121,6 +121,91 @@ grep -q 'ISSUED' ui.html && ! grep -q '<script>alert' ui.html && grep -q '&lt;sc
 curl -s -b jar -X POST -H "$O" $U/logout -o /dev/null -c jar
 curl -s -b jar $U/ | grep -q 'name="token"' && ok "ui logout" || bad "ui logout"
 kill $SRV 2>/dev/null; wait $SRV 2>/dev/null || true
+# --- license
+openssl ecparam -name prime256v1 -genkey -noout -out issuer.key 2>/dev/null; openssl ec -in issuer.key -pubout -out issuer.pub 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out other.key 2>/dev/null; openssl ec -in other.key -pubout -out other.pub 2>/dev/null
+IK="--issuer-key license-issuer-2026=issuer.pub"
+R license fingerprint --plain | grep -q '^ek' && ok "license fingerprint lists the EK" || bad "license fingerprint"
+check "license template" R license template --product edge -o lic.json
+signlic() { R license canonicalize "$1" -o "$1.payload"; local s; s=$(openssl dgst -sha256 -sign "${3:-issuer.key}" "$1.payload" | base64 -w0); sed "s|\"value\": \"\"|\"value\": \"$s\"|" "$1" > "$2"; }
+signlic lic.json signed.json
+check "license valid" R license validate signed.json $IK --product edge
+R license validate signed.json $IK --json | grep -q '"valid":true' && ok "license --json" || bad "license --json"
+R license validate signed.json $IK --json | grep -q '"max_tags":5000' && ok "license prints signed data" || bad "license data"
+sed 's/^ *//' signed.json > reformatted.json; check "license survives reformatting (RFC 8785)" R license validate reformatted.json $IK
+sed 's/feature-a/feature-x/' signed.json > tampered.json; fails "license tampered entitlement" 4 R license validate tampered.json $IK
+sed 's/"max_tags": 5000/"max_tags": 9000/' signed.json > tampered2.json; fails "license tampered data" 4 R license validate tampered2.json $IK
+fails "license other issuer key" 4 R license validate signed.json --issuer-key license-issuer-2026=other.pub
+fails "license unknown key id" 4 R license validate signed.json --issuer-key other-id=issuer.pub
+fails "license wrong product" 4 R license validate signed.json $IK --product nope
+fails "license expired (--time)" 4 R license validate signed.json $IK --time 2099-01-01T00:00:00Z
+fails "license not yet valid (--time)" 4 R license validate signed.json $IK --time 2000-01-01T00:00:00Z
+fails "license needs --issuer-key" 2 R license validate signed.json
+sed "s|\"ek_fingerprint\": \"sha256:[0-9a-f]*\"|\"ek_fingerprint\": \"sha256:$(printf '0%.0s' $(seq 64))\"|" lic.json > othertpm.json; signlic othertpm.json othertpm.signed.json
+fails "license for another TPM" 4 R license validate othertpm.signed.json $IK
+check "license for another TPM, --no-device-check" R license validate othertpm.signed.json $IK --no-device-check
+sed 's/"ES256"/"Ed25519"/' signed.json > ed.json; fails "license Ed25519 refused" 4 R license validate ed.json $IK
+sed 's/"schema_version": 1,/"schema_version": 1, "schema_version": 1,/' signed.json > dup.json; fails "license duplicate key refused" 4 R license validate dup.json $IK
+R license template --ek-alg ecc-p256 --product edge -o lic2.json && signlic lic2.json signed2.json && check "license bound to the ECC EK" R license validate signed2.json $IK
+# --- license state (phase 2)
+SD="$WORK/state"; L="--state-dir $SD"
+fails "enroll refuses an invalid license" 4 R license enroll tampered.json $IK $L
+check "license enroll" R license enroll signed.json $IK $L
+[ "$(stat -c %a "$SD")" = 700 ] && ok "state dir is 0700" || bad "state dir mode"
+fails "enroll twice refused" 2 R license enroll signed.json $IK $L
+R license status $L --json | grep -q '"generation": 1' && ok "status after enroll" || bad "status after enroll"
+sleep 1
+R license checkpoint $L --json > cp.json; grep -q '"generation": 2' cp.json && grep -q '"slot": "b"' cp.json && ok "checkpoint writes slot b" || bad "checkpoint"
+grep -q '"consumed_ms": [1-9]' cp.json && ok "checkpoint counts TPM time" || bad "checkpoint counts time"
+mkdir -p snap; cp "$SD"/license-state-*.json snap/
+R license checkpoint $L >/dev/null 2>&1 && ok "second checkpoint" || bad "second checkpoint"
+mkdir -p cur; cp "$SD"/license-state-*.json cur/
+cp snap/* "$SD"/; fails "restored old snapshot = rollback" 4 R license status $L
+cp cur/* "$SD"/; check "current state accepted again" R license status $L
+sed -i 's/"consumed_ms":[0-9]*/"consumed_ms":0/' "$SD"/license-state-a.json "$SD"/license-state-b.json
+fails "edited consumed_ms rejected (MAC)" 4 R license status $L
+cp cur/* "$SD"/; rm -f "$SD"/license-state-*.json
+fails "deleted state fails closed" 4 R license status $L
+cp cur/* "$SD"/; check "restored current state" R license status $L
+R nv counter increment 0x01800001 >/dev/null 2>&1
+fails "counter bumped behind our back = rollback" 4 R license checkpoint $L
+fails "reenroll needs confirmation" 7 R --no-input license enroll signed.json $IK $L --reenroll
+check "reenroll --force" R license enroll signed.json $IK $L --reenroll --force
+cp cur/* "$SD"/; fails "pre-reenroll state rejected" 4 R license status $L
+R license enroll signed.json $IK $L --reenroll --force >/dev/null 2>&1
+R license status $L --json | grep -q '"generation": 1' && ok "fresh state after reenroll" || bad "fresh state after reenroll"
+fails "status: unknown state dir = not enrolled? (counter exists)" 4 R license status --state-dir "$WORK/nowhere"
+fails "status: other NV index, nothing there = not enrolled" 5 R license status --state-dir "$WORK/nowhere" --nv-index 0x01800099
+fails "state key handle used by another key" 2 R license enroll signed.json $IK --state-dir "$WORK/s2" --nv-index 0x01800002 --state-key 0x81000001
+fails "nv index outside owner range" 2 R license status $L --nv-index 0x01c00002
+# --- license enforcement (phase 3)
+tpmctl() { docker exec $NAME sh -c "export TPM2TOOLS_TCTI=swtpm:host=127.0.0.1,port=2321; $1" >/dev/null 2>&1; }
+check "check: allow" R license check signed.json $IK $L
+R license check signed.json $IK $L --json | grep -q '"decision":"ALLOW"' && ok "check --json decision" || bad "check --json decision"
+R license check signed.json $IK $L --checkpoint --json | grep -q '"checkpoint_generation":2' && ok "check --checkpoint records state" || bad "check --checkpoint"
+fails "check: calendar expiry" 8 R license check signed.json $IK $L --time 2099-01-01T00:00:00Z
+fails "check: tampered license" 4 R license check tampered.json $IK $L
+fails "check: renewed license needs reenroll" 4 R license check signed2.json $IK $L
+fails "check: not enrolled" 5 R license check signed.json $IK --state-dir "$WORK/nowhere" --nv-index 0x01800099
+mkdir -p snap3; cp "$SD"/license-state-*.json snap3/; R license checkpoint $L >/dev/null 2>&1
+cp snap3/* "$SD"/; fails "check: restored snapshot = rollback" 4 R license check signed.json $IK $L
+rm -f "$SD"/license-state-*.json; R license enroll signed.json $IK $L --reenroll --force >/dev/null 2>&1
+R license template --runtime-limit-seconds 1 --product edge -o lic3.json && signlic lic3.json signed3.json
+L3="--state-dir $WORK/s3 --nv-index 0x01800003 --state-key 0x81000181"
+check "enroll with a 1 s runtime limit" R license enroll signed3.json $IK $L3
+sleep 2; fails "check: runtime used up" 8 R license check signed3.json $IK $L3
+tpmctl 'tpm2_shutdown -c; swtpm_ioctl --tcp 127.0.0.1:2322 -i; tpm2_startup -c'
+R clock --json | grep -q '"clock_safe": true' && ok "orderly reboot keeps clockSafe" || bad "orderly reboot clockSafe"
+fails "check after reboot, --epoch-policy strict" 9 R license check signed.json $IK $L --epoch-policy strict
+R license check signed.json $IK $L --json | grep -q '"decision":"ALLOW"' && ok "check after reboot, continue counts" || bad "check after reboot (continue)"
+check "checkpoint after reboot" R license checkpoint $L
+tpmctl 'swtpm_ioctl --tcp 127.0.0.1:2322 -i; tpm2_startup -c'
+fails "check after power cut: unsafe clock" 9 R license check signed.json $IK $L
+check "check after power cut, --allow-unsafe-clock" R license check signed.json $IK $L --allow-unsafe-clock
+for i in 1 2 3; do tpmctl 'swtpm_ioctl --tcp 127.0.0.1:2322 -i; tpm2_startup -c'; R license check signed.json $IK $L --allow-unsafe-clock >/dev/null 2>&1 || true; done
+R lockout show --json | grep -q '"in_lockout": false' && ok "power cuts + license checks raise no DA lockout (noDA counter and key)" || bad "power cuts led to DA lockout"
+check "license check after repeated power cuts" R license check signed.json $IK $L --allow-unsafe-clock
+R lockout reset >/dev/null 2>&1 || true
 # --- lockout
 R lockout show --json | grep -q '"in_lockout": false' && ok "lockout show" || bad "lockout show"
 check "lockout reset" R lockout reset
@@ -132,9 +217,9 @@ R lockout show --json | grep -q '"max_tries": 7' && ok "lockout set took effect"
 # --- nv counter
 check "counter define" R nv counter define 0x01000030
 fails "counter read before first increment" 5 R nv counter read 0x01000030
-R nv counter increment 0x01000030 >/dev/null 2>&1
-R nv counter increment 0x01000030 --json | grep -q '"value": 2' && ok "counter increments" || bad "counter increments"
-R nv counter read 0x01000030 --json | grep -q '"value": 2' && ok "counter read" || bad "counter read"
+v1=$(R nv counter increment 0x01000030 --plain | awk '$1=="value"{print $2}')
+v2=$(R nv counter increment 0x01000030 --plain | awk '$1=="value"{print $2}'); [ -n "$v1" ] && [ "$v2" = $((v1+1)) ] && ok "counter increments by one" || bad "counter increments ($v1 -> $v2)"
+[ "$(R nv counter read 0x01000030 --plain | awk '$1=="value"{print $2}')" = "$v2" ] && ok "counter read" || bad "counter read"
 fails "nv write refused on counter" 2 bash -c "echo x | '$BIN' --device tcp:127.0.0.1:$PORT nv write 0x01000030 -i -"
 fails "counter cmd on ordinary index" 2 R nv counter read 0x01000010
 R nv undefine 0x01000030 --force >/dev/null 2>&1 && ok "counter undefine" || bad "counter undefine"

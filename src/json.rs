@@ -31,6 +31,41 @@ impl Json {
         out
     }
 
+    /// Single-line form without whitespace (for embedding in one-line JSON output).
+    pub fn compact(&self) -> String {
+        let mut out = String::new();
+        self.write_compact(&mut out);
+        out
+    }
+
+    fn write_compact(&self, out: &mut String) {
+        match self {
+            Json::Arr(a) => {
+                out.push('[');
+                for (i, v) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    v.write_compact(out);
+                }
+                out.push(']');
+            }
+            Json::Obj(o) => {
+                out.push('{');
+                for (i, (k, v)) in o.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    escape(k, out);
+                    out.push(':');
+                    v.write_compact(out);
+                }
+                out.push('}');
+            }
+            v => v.write(out, 0),
+        }
+    }
+
     fn write(&self, out: &mut String, depth: usize) {
         let pad = |out: &mut String, d: usize| out.push_str(&"  ".repeat(d));
         match self {
@@ -95,5 +130,6 @@ mod tests {
             j.pretty(),
             "{\n  \"a\": \"x\\\"y\\n\",\n  \"b\": [\n    1,\n    true\n  ]\n}"
         );
+        assert_eq!(j.compact(), "{\"a\":\"x\\\"y\\n\",\"b\":[1,true]}");
     }
 }

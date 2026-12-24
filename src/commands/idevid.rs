@@ -5,7 +5,7 @@ use crate::error::Result;
 
 /// Best-effort ranges for IDevID/IAK objects; exact assignments are not yet
 /// verified against the TCG spec (docs/features.md).
-fn scope() -> Scope {
+pub(super) fn scope() -> Scope {
     Scope {
         name: "IDevID",
         handles: 0x8102_0000..=0x8102_FFFF,

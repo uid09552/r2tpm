@@ -13,7 +13,7 @@ use crate::tpm::types::*;
 
 /// EK keys: persistent handle range reserved for EKs by the TCG provisioning
 /// guidance; certificates: TCG EK Credential Profile NV range.
-fn scope() -> Scope {
+pub(super) fn scope() -> Scope {
     Scope {
         name: "EK",
         handles: 0x8101_0000..=0x8101_FFFF,

@@ -45,6 +45,8 @@ Standard flag names used across commands: `-o/--output FILE`, `-i/--input FILE`,
 | 5 | Object not found (handle, NV index, certificate) |
 | 6 | Reserved (formerly "not implemented"; every specified command now exists) |
 | 7 | Authorization failed / confirmation refused (reserved) |
+| 8 | License expired (`license check`: runtime or calendar period used up) |
+| 9 | License restricted mode (`license check`: state or time cannot be trusted right now) |
 
 ## 5. Handles, indexes, formats
 - Handles/NV indexes: hex with `0x` prefix (`0x81010001`). Reject anything else with a hint.

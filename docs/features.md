@@ -56,6 +56,18 @@ Added beyond the plan: `--device tcp:HOST:PORT` (raw swtpm stream) so the tool c
 
 Added: `r2tpm docs [TOPIC]` — built-in documentation (13 command pages, 5 concept pages incl. handles/transient/persistent/range_start, passwords, output tables, exit codes) and `docs --man-dir DIR` generating `r2tpm.1` plus a man page per topic. `make man`; `make install` installs them.
 
+## Milestone 4 — attestation and licensing
+| Command | Status | Notes |
+|---|---|---|
+| `clock` | done | TPM2_ReadClock + lockout properties |
+| `nv counter define/increment/read` | done | TPMA_NV_COUNTER, NV_Increment |
+| `lockout show/reset/set` | done | DictionaryAttackLockReset / Parameters |
+| `jwt sign/verify`, `serve` | done | RS256/ES256 with TPM keys; std-only HTTP service + server-rendered web page |
+| `license validate/fingerprint/template/canonicalize` | done (phase 1) | requirement: [licensing.md](licensing.md). ES256 issuer signature over RFC 8785 JSON, schema, validity window, EK/IDevID binding |
+| `license enroll/status/checkpoint` | done (phase 2) | two HMAC-authenticated slots, NV counter as commit marker, rollback/tamper detection |
+| `license check` | done (phase 3) | one decision with exit codes 0/8/9/4/5: runtime and calendar limits, TPM epoch rule (`continue`/`rebase`/`strict`), OS-clock comparison, UTC floor; step-by-step: [license-guide.md](license-guide.md) |
+| license recovery modes | planned (phase 4) | see licensing.md §8 |
+
 ## Cross-cutting
 | Item | Status |
 |---|---|
@@ -69,6 +81,5 @@ Added: `r2tpm docs [TOPIC]` — built-in documentation (13 command pages, 5 conc
 | Policy sessions (PolicyPCR, PolicyAuthValue) | later |
 
 ## Open questions
-1. Binary name — keep `r2tpm` or a shorter one (`r2tpm`)? Guideline says short and easy to type.
-2. Hand-roll SHA-2/HMAC for sessions, or allow one tiny crate? (architecture.md §2)
-3. Minimum kernel / TPM firmware versions to support.
+1. Hand-roll SHA-2/HMAC for sessions, or allow one tiny crate? (architecture.md §2)
+2. Minimum kernel / TPM firmware versions to support.

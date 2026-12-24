@@ -108,6 +108,10 @@ pub enum Command {
     #[command(subcommand)]
     #[command(after_help = "Learn more: r2tpm docs jwt   (man r2tpm-jwt)")]
     Jwt(JwtCmd),
+    /// Validate device-bound licenses (issuer signature, validity, EK/IDevID binding)
+    #[command(subcommand)]
+    #[command(after_help = "Learn more: r2tpm docs license   (man r2tpm-license)")]
+    License(LicenseCmd),
     /// Run a small HTTP attestation service (JWT issue and verify)
     #[command(after_help = "Learn more: r2tpm docs serve   (man r2tpm-serve)")]
     Serve(ServeArgs),
@@ -248,6 +252,182 @@ pub enum LockoutCmd {
         #[arg(long, value_name = "FILE")]
         lockout_auth_file: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LicenseCmd {
+    /// Check a license JSON: signature, schema, validity and binding to this TPM
+    Validate(LicenseValidateArgs),
+    /// Print this device's EK and IDevID fingerprints (what a license binds to)
+    Fingerprint,
+    /// Print a license skeleton with every field, filled with this device's fingerprints
+    Template(LicenseTemplateArgs),
+    /// Enroll: validate the license, create the state key and NV counter, write the first state
+    Enroll(LicenseEnrollArgs),
+    /// Show the current license state (runs crash recovery and rollback checks; read-only)
+    Status(LicenseStatusArgs),
+    /// Record consumed runtime: write the next state and commit it with one NV increment
+    Checkpoint(LicenseCheckpointArgs),
+    /// Decide: may the licensed software run? Exit 0 allow, 8 expired, 9 restricted, 4 deny, 5 not enrolled
+    Check(LicenseEnforceArgs),
+    /// Print the exact bytes the issuer must sign (RFC 8785 JSON without "signature")
+    Canonicalize {
+        /// License file ('-' for stdin)
+        file: String,
+        /// Output file ('-' for stdout)
+        #[arg(short, long, value_name = "FILE", default_value = "-")]
+        output: String,
+    },
+}
+
+/// License checks shared by `validate` and `enroll`.
+#[derive(Args, Debug)]
+pub struct LicenseCheckArgs {
+    /// License file ('-' for stdin)
+    pub file: String,
+    /// Trusted issuer key as KEY_ID=FILE (PEM/DER public key or certificate, ECC P-256); repeatable
+    #[arg(long, value_name = "KEY_ID=FILE", required = true)]
+    pub issuer_key: Vec<String>,
+    /// Require this product name
+    #[arg(long)]
+    pub product: Option<String>,
+    /// Evaluate validity at this RFC 3339 UTC time (e.g. from a trusted time source) instead of the OS clock
+    #[arg(long, value_name = "TIME")]
+    pub time: Option<String>,
+    /// Do not check issued_at / valid_until
+    #[arg(long)]
+    pub no_time_check: bool,
+    /// Fail if the license does not bind an IDevID certificate
+    #[arg(long)]
+    pub require_idevid: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseValidateArgs {
+    #[command(flatten)]
+    pub check: LicenseCheckArgs,
+    /// Do not compare the EK / IDevID binding with this TPM (signature and schema only)
+    #[arg(long)]
+    pub no_device_check: bool,
+}
+
+/// Where the license state lives. Defaults suit one license per device.
+#[derive(Args, Debug)]
+pub struct LicenseStateArgs {
+    /// Directory for license-state-a.json / -b.json [default: /var/lib/r2tpm, Windows: %ProgramData%\r2tpm]
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<String>,
+    /// NV counter index that anchors state freshness (owner range 0x01000000-0x01bfffff)
+    #[arg(long, value_name = "INDEX", default_value = "0x01800001")]
+    pub nv_index: String,
+    /// Persistent handle of the TPM HMAC key that authenticates the state
+    #[arg(long, value_name = "HANDLE", default_value = "0x81000180")]
+    pub state_key: String,
+    /// File with the password of the state key, if it has one ('-' for stdin)
+    #[arg(long, value_name = "FILE")]
+    pub state_key_auth_file: Option<String>,
+}
+
+/// Time-accounting policy for checkpoints.
+#[derive(Args, Debug)]
+pub struct LicensePolicyArgs {
+    /// On a TPM reset/restart: 'continue' counts time while the TPM clock is continuous (orderly reboot),
+    /// 'rebase' counts nothing for that interval, 'strict' refuses (restricted mode)
+    #[arg(long, value_name = "POLICY", default_value = "continue", value_parser = ["continue", "rebase", "strict"])]
+    pub epoch_policy: String,
+    /// Proceed even if clockSafe is false (time is counted only as far as the clock advanced)
+    #[arg(long)]
+    pub allow_unsafe_clock: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseEnrollArgs {
+    #[command(flatten)]
+    pub check: LicenseCheckArgs,
+    #[command(flatten)]
+    pub state: LicenseStateArgs,
+    /// File with the owner hierarchy password (to create the state key and NV counter)
+    #[arg(long, value_name = "FILE")]
+    pub owner_auth_file: Option<String>,
+    /// Password to protect a newly created state key ('-' for stdin)
+    #[arg(long, value_name = "FILE")]
+    pub new_state_key_auth_file: Option<String>,
+    /// Start over on an enrolled device: remove the NV counter and both state slots first
+    #[arg(long)]
+    pub reenroll: bool,
+    /// Skip the confirmation prompt of --reenroll
+    #[arg(short, long)]
+    pub force: bool,
+    /// Enroll even if clockSafe is false
+    #[arg(long)]
+    pub allow_unsafe_clock: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseEnforceArgs {
+    #[command(flatten)]
+    pub check: LicenseCheckArgs,
+    #[command(flatten)]
+    pub state: LicenseStateArgs,
+    #[command(flatten)]
+    pub policy: LicensePolicyArgs,
+    /// Allowed difference in seconds between OS-clock and TPM-clock progress (NTP, scheduling)
+    #[arg(long, value_name = "SECONDS", default_value_t = 120)]
+    pub clock_tolerance: u64,
+    /// When the OS clock looks set back: 'warn' (default) or 'restrict' (restricted mode)
+    #[arg(long, value_name = "POLICY", default_value = "warn", value_parser = ["warn", "restrict"])]
+    pub os_clock_policy: String,
+    /// Also record a checkpoint when the decision is ALLOW or EXPIRED
+    #[arg(long)]
+    pub checkpoint: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseStatusArgs {
+    #[command(flatten)]
+    pub state: LicenseStateArgs,
+    /// Do not check that the state's EK fingerprint belongs to this TPM
+    #[arg(long)]
+    pub no_device_check: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseCheckpointArgs {
+    #[command(flatten)]
+    pub state: LicenseStateArgs,
+    #[command(flatten)]
+    pub policy: LicensePolicyArgs,
+    /// Do not check that the state's EK fingerprint belongs to this TPM
+    #[arg(long)]
+    pub no_device_check: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LicenseTemplateArgs {
+    /// Product name to put in the license
+    #[arg(long, default_value = "industrial-edge-runtime")]
+    pub product: String,
+    /// License id (default: LIC-<year>-000001)
+    #[arg(long)]
+    pub license_id: Option<String>,
+    /// Issuer key id to put in signature.key_id
+    #[arg(long, default_value = "license-issuer-2026")]
+    pub key_id: String,
+    /// Days from now until valid_until
+    #[arg(long, default_value_t = 365)]
+    pub valid_days: u32,
+    /// entitlements.runtime_limit_seconds
+    #[arg(long, default_value_t = 31_536_000)]
+    pub runtime_limit_seconds: u64,
+    /// Which EK the license binds to: rsa2048 or ecc-p256
+    #[arg(long, default_value = "rsa2048")]
+    pub ek_alg: String,
+    /// Do not read this TPM; leave placeholder fingerprints
+    #[arg(long)]
+    pub no_device: bool,
+    /// Output file ('-' for stdout)
+    #[arg(short, long, value_name = "FILE", default_value = "-")]
+    pub output: String,
 }
 
 #[derive(Subcommand, Debug)]

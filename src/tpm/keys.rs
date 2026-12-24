@@ -16,6 +16,7 @@ pub const CC_LOAD: u32 = 0x0000_0157;
 pub const CC_SEQUENCE_UPDATE: u32 = 0x0000_015C;
 pub const CC_RSA_DECRYPT: u32 = 0x0000_0159;
 pub const CC_LOAD_EXTERNAL: u32 = 0x0000_0167;
+pub const CC_HMAC: u32 = 0x0000_0155;
 pub const CC_SIGN: u32 = 0x0000_015D;
 pub const CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
 pub const CC_RSA_ENCRYPT: u32 = 0x0000_0174;
@@ -120,6 +121,39 @@ pub fn child_template(alg: KeyAlg) -> Vec<u8> {
         }
     }
     w.into_vec()
+}
+
+pub const ALG_KEYEDHASH: u16 = 0x0008;
+const ALG_HMAC: u16 = 0x0005;
+
+/// TPMT_PUBLIC for an HMAC-SHA-256 keyed-hash key whose secret is generated inside the TPM.
+///
+/// `no_da`: exempt the key from dictionary-attack lockout. Use it only for a key without a
+/// password: there is nothing to guess, and a lockout (e.g. caused by repeated power loss)
+/// must not stop the license check.
+pub fn hmac_template(no_da: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    let da = if no_da { NO_DA } else { 0 };
+    w.u16(ALG_KEYEDHASH)
+        .u16(0x000B)
+        .u32(FIXED_TPM | FIXED_PARENT | SENSITIVE_DATA_ORIGIN | USER_WITH_AUTH | SIGN | da)
+        .tpm2b(&[]);
+    w.u16(ALG_HMAC).u16(0x000B); // scheme HMAC, SHA-256
+    w.tpm2b(&[]); // unique
+    w.into_vec()
+}
+
+/// TPM2_HMAC with a loaded keyed-hash key (data up to MAX_BUFFER bytes).
+pub fn hmac(t: &mut dyn Transport, key: u32, key_auth: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    if data.len() > MAX_BUFFER {
+        return Err(Error::Usage(format!(
+            "HMAC input is larger than {MAX_BUFFER} bytes"
+        )));
+    }
+    let mut p = Writer::new();
+    p.tpm2b(data).u16(0x000B);
+    let r = execute_pw(t, CC_HMAC, &[key], &[key_auth], &p.into_vec(), 0, "HMAC")?;
+    digest_from(&r.params)
 }
 
 /// PolicySecret(TPM_RH_ENDORSEMENT) digest used by the TCG default EK templates (SHA-256).

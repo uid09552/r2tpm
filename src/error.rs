@@ -20,6 +20,10 @@ pub enum Error {
     Protocol(String),
     /// User declined, or a confirmation was required but could not be asked.
     Refused(String),
+    /// License is genuine and bound here, but its runtime or calendar period is used up.
+    Expired(String),
+    /// License state cannot be trusted right now (unsafe clock, epoch change, incomplete recovery).
+    Restricted(String),
     Io(std::io::Error),
 }
 
@@ -31,6 +35,8 @@ impl Error {
             Error::Tpm { .. } | Error::Protocol(_) => 4,
             Error::NotFound(_) => 5,
             Error::Refused(_) => 7,
+            Error::Expired(_) => 8,
+            Error::Restricted(_) => 9,
             Error::Io(_) => 1,
         }
     }
@@ -59,6 +65,8 @@ impl fmt::Display for Error {
         match self {
             Error::Usage(m)
             | Error::Refused(m)
+            | Error::Expired(m)
+            | Error::Restricted(m)
             | Error::Device(m)
             | Error::NotFound(m)
             | Error::Protocol(m) => f.write_str(m),
