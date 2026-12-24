@@ -854,7 +854,13 @@ fn ensure_state_key(
         )?
         .handle;
         loaded.push(parent);
-        let (private, public) = keys::create(t, parent, &[], new_auth, &keys::hmac_template(new_auth.is_empty()))?;
+        let (private, public) = keys::create(
+            t,
+            parent,
+            &[],
+            new_auth,
+            &keys::hmac_template(new_auth.is_empty()),
+        )?;
         let child = keys::load(t, parent, &[], &private, &public)?;
         loaded.push(child);
         keys::evict_control(t, owner_auth, child, w.key)
@@ -867,7 +873,8 @@ fn ensure_state_key(
 
 fn enroll(ctx: &Ctx, a: &LicenseEnrollArgs) -> Result<()> {
     use crate::tpm::command::{
-        NV_DEFAULT_ATTRS, NV_NO_DA, NV_TYPE_COUNTER, nv_define, nv_increment, nv_read_public, nv_undefine,
+        NV_DEFAULT_ATTRS, NV_NO_DA, NV_TYPE_COUNTER, nv_define, nv_increment, nv_read_public,
+        nv_undefine,
     };
     let w = locate(&a.state)?;
     let owner_auth = super::util::read_auth(a.owner_auth_file.as_deref())?;
