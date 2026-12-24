@@ -72,6 +72,14 @@ check "nv define" R nv define 0x01000010 --size 64
 fails "nv define twice" 2 R nv define 0x01000010 --size 64
 echo -n "hello nv" > nv.in; check "nv write" R nv write 0x01000010 -i nv.in
 R nv read 0x01000010 -o nv.out >/dev/null 2>&1; [ "$(stat -c %s nv.out)" = 64 ] && head -c 8 nv.out | cmp -s nv.in - && ok "nv read returns what was written" || bad "nv roundtrip"
+# --- lockout
+R lockout show --json | grep -q '"in_lockout": false' && ok "lockout show" || bad "lockout show"
+check "lockout reset" R lockout reset
+fails "lockout set needs a value" 2 R lockout set --force
+fails "lockout set max-tries 0" 2 R lockout set --max-tries 0 --force
+fails "lockout set confirmation" 7 R --no-input lockout set --max-tries 5
+check "lockout set" R lockout set --max-tries 7 --interval 500 --recovery 1000 --force
+R lockout show --json | grep -q '"max_tries": 7' && ok "lockout set took effect" || bad "lockout set took effect"
 # --- nv counter
 check "counter define" R nv counter define 0x01000030
 fails "counter read before first increment" 5 R nv counter read 0x01000030

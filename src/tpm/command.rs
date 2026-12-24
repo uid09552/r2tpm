@@ -13,6 +13,8 @@ pub const CC_READ_PUBLIC: u32 = 0x0000_0173;
 pub const CC_NV_READ: u32 = 0x0000_014E;
 pub const CC_GET_CAPABILITY: u32 = 0x0000_017A;
 pub const CC_READ_CLOCK: u32 = 0x0000_0181;
+pub const CC_DA_LOCK_RESET: u32 = 0x0000_0139;
+pub const CC_DA_PARAMETERS: u32 = 0x0000_013A;
 pub const CC_GET_RANDOM: u32 = 0x0000_017B;
 pub const CC_PCR_READ: u32 = 0x0000_017E;
 pub const CC_PCR_EXTEND: u32 = 0x0000_0182;
@@ -173,6 +175,44 @@ pub fn read_clock(t: &mut dyn Transport) -> Result<ClockInfo> {
         restart_count: r.u32()?,
         safe: r.u8()? != 0,
     })
+}
+
+// ---- Dictionary-attack lockout -------------------------------------------
+
+/// TPM2_DictionaryAttackLockReset: clears the failed-attempt counter.
+pub fn da_lock_reset(t: &mut dyn Transport, lockout_auth: &[u8]) -> Result<()> {
+    execute_pw(
+        t,
+        CC_DA_LOCK_RESET,
+        &[RH_LOCKOUT],
+        &[lockout_auth],
+        &[],
+        0,
+        "DictionaryAttackLockReset",
+    )?;
+    Ok(())
+}
+
+/// TPM2_DictionaryAttackParameters: max failures, seconds per forgiven failure, seconds of lockout.
+pub fn da_parameters(
+    t: &mut dyn Transport,
+    lockout_auth: &[u8],
+    max_tries: u32,
+    interval: u32,
+    recovery: u32,
+) -> Result<()> {
+    let mut p = Writer::new();
+    p.u32(max_tries).u32(interval).u32(recovery);
+    execute_pw(
+        t,
+        CC_DA_PARAMETERS,
+        &[RH_LOCKOUT],
+        &[lockout_auth],
+        &p.into_vec(),
+        0,
+        "DictionaryAttackParameters",
+    )?;
+    Ok(())
 }
 
 // ---- GetCapability --------------------------------------------------------

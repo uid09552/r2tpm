@@ -61,6 +61,10 @@ pub enum Command {
     /// Show TPM time, reset/restart counters and lockout counter
     #[command(after_help = "Learn more: r2tpm docs clock   (man r2tpm-clock)")]
     Clock,
+    /// Show or reset the dictionary-attack lockout state
+    #[command(subcommand)]
+    #[command(after_help = "Learn more: r2tpm docs lockout   (man r2tpm-lockout)")]
+    Lockout(LockoutCmd),
     /// Show used and free handle slots (transient, persistent, NV)
     #[command(after_help = "Learn more: r2tpm docs slots   (man r2tpm-slots)")]
     Slots,
@@ -206,6 +210,36 @@ pub enum CertCmd {
         format: String,
         #[arg(short, long, value_name = "FILE")]
         output: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LockoutCmd {
+    /// Show failed-attempt counter, limits and whether the TPM is locked
+    Show,
+    /// Reset the failed-attempt counter (needs the lockout password)
+    Reset {
+        /// File with the lockout hierarchy password ('-' for stdin; empty if none was set)
+        #[arg(long, value_name = "FILE")]
+        lockout_auth_file: Option<String>,
+    },
+    /// Change the lockout limits (unchanged values keep their current setting)
+    Set {
+        /// Failed attempts allowed before the TPM locks
+        #[arg(long, value_name = "N")]
+        max_tries: Option<u32>,
+        /// Seconds until one failed attempt is forgiven
+        #[arg(long, value_name = "SECONDS")]
+        interval: Option<u32>,
+        /// Seconds the TPM stays locked (0 = until power cycle, 4294967295 = until TPM Clear)
+        #[arg(long, value_name = "SECONDS")]
+        recovery: Option<u32>,
+        /// Skip the confirmation prompt (required in non-interactive use)
+        #[arg(short, long)]
+        force: bool,
+        /// File with the lockout hierarchy password ('-' for stdin)
+        #[arg(long, value_name = "FILE")]
+        lockout_auth_file: Option<String>,
     },
 }
 

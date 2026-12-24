@@ -12,6 +12,7 @@ pub const HT_PERSISTENT: u32 = 0x8100_0000;
 pub const HT_NV: u32 = 0x0100_0000;
 
 pub const RH_OWNER: u32 = 0x4000_0001;
+pub const RH_LOCKOUT: u32 = 0x4000_000A;
 pub const RH_PLATFORM: u32 = 0x4000_000C;
 pub const RS_PW: u32 = 0x4000_0009;
 

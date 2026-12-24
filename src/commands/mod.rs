@@ -12,6 +12,7 @@ mod identity;
 mod idevid;
 mod info;
 mod key;
+mod lockout;
 mod nv;
 mod pcr;
 mod quote;
@@ -74,6 +75,7 @@ pub fn run(ctx: &Ctx, cmd: &Command) -> Result<()> {
         Docs(a) => docs::run(ctx, a),
         Info => info::run(ctx),
         Clock => clock::run(ctx),
+        Lockout(c) => lockout::run(ctx, c),
         Slots => slots::run(ctx),
         Pcr(c) => pcr::run(ctx, c),
         Ek(c) => ek::run(ctx, c),

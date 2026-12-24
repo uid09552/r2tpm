@@ -13,6 +13,11 @@ Shows manufacturer, vendor string, firmware version, spec revision, supported ha
 `r2tpm clock`
 TPM2_ReadClock plus the dictionary-attack lockout properties. Fields: `time_ms`/`time` (since power-on, resets each power cycle), `clock_ms`/`clock` (total running time, survives reboots), `reset_count`, `restart_count`, `clock_safe`, `lockout_counter`, `max_auth_fail`, `lockout_interval_s`, `lockout_recovery_s`. No authorisation. Read-only.
 
+## lockout
+- `lockout show` — `in_lockout`, `lockout_auth_set`, `failed_attempts`, `max_tries`, `interval_s`, `recovery_s`.
+- `lockout reset [--lockout-auth-file F]` — DictionaryAttackLockReset; counter back to 0.
+- `lockout set [--max-tries N] [--interval S] [--recovery S] [-f|--force] [--lockout-auth-file F]` — DictionaryAttackParameters; omitted values keep the current setting; at least one is required (exit 2), `--max-tries 0` is exit 2; confirmation like other state changes (exit 7 without `--force` and no TTY). `--recovery 0` = until power cycle, `4294967295` = until TPM Clear.
+
 ## random
 `r2tpm random [-n, --bytes N=32] [-o, --output FILE]`
 Hex to stdout by default; `-o FILE|-` writes raw bytes. N in 1..=1048576, else exit 2. JSON: `{"random":"<hex>"}`.

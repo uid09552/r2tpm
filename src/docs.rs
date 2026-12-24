@@ -556,6 +556,61 @@ $ r2tpm clock --json"
         see_also: &["quote", "info", "output"],
     },
     Topic {
+        name: "lockout",
+        aliases: &["da", "dictionary-attack"],
+        kind: Kind::Command,
+        summary: "Show, reset and tune the dictionary-attack lockout",
+        sections: &[
+            sec!(
+                "PURPOSE",
+                [Para(
+                    "A TPM protects passwords against guessing. Every wrong password adds one to a failed-attempt counter; when it reaches the limit the TPM locks and refuses password-protected operations for a while. lockout shows that state and, with the lockout password, clears the counter or changes the limits."
+                ),]
+            ),
+            sec!(
+                "USAGE",
+                [Example(
+                    "$ r2tpm lockout show\n$ r2tpm lockout reset --lockout-auth-file lockout.pw\n$ r2tpm lockout set --max-tries 10 --interval 600 --recovery 86400 --force"
+                )]
+            ),
+            sec!(
+                "lockout show FIELDS",
+                [Table(
+                    &["field", "meaning"],
+                    &[
+                        &[
+                            "in_lockout",
+                            "true while the TPM is locked and refuses password checks."
+                        ],
+                        &[
+                            "lockout_auth_set",
+                            "true if a lockout password was set. false means anyone can reset or change the limits."
+                        ],
+                        &["failed_attempts", "Current failed-attempt count."],
+                        &["max_tries", "Failures allowed before the TPM locks."],
+                        &[
+                            "interval_s",
+                            "Seconds for one failed attempt to be forgiven."
+                        ],
+                        &[
+                            "recovery_s",
+                            "Seconds the TPM stays locked after reaching the limit. 0 = until the next power cycle, 4294967295 = until TPM Clear."
+                        ],
+                    ]
+                ),]
+            ),
+            sec!(
+                "RESET AND SET",
+                [Bullets(&[
+                    "reset sets failed_attempts back to 0. It needs the lockout password (--lockout-auth-file; omit it if none is set). Wrong lockout passwords count too and are subject to their own lockout.",
+                    "set changes the limits; options you leave out keep their current value. Weakening them (huge max-tries, tiny recovery) makes password guessing easier, so it asks for confirmation or --force. --max-tries 0 is refused.",
+                    "Neither command touches keys or data.",
+                ]),]
+            ),
+        ],
+        see_also: &["clock", "hierarchies", "info"],
+    },
+    Topic {
         name: "random",
         aliases: &[],
         kind: Kind::Command,
