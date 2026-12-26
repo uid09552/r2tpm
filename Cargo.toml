@@ -1,6 +1,6 @@
 [package]
 name = "rust2tpm"
-version = "0.1.0"
+version = "v0.2.0"
 edition = "2024"
 description = "Minimal-dependency command-line tool for TPM 2.0 devices"
 license = "Apache-2.0"
